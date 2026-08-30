@@ -8,25 +8,29 @@ OSZICAR, and the slurm logs.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from tqdm import tqdm
+
+from .job_logs import is_job_log
 
 # Files kept in each benchmark directory; everything else is deleted.
 KEEP_NAMES = {"INCAR", "KPOINTS", "POTCAR", "POSCAR", "OUTCAR", "OSZICAR"}
 # Extensions kept regardless of name (scripts: submit.sl, *.sh helpers).
 KEEP_SUFFIXES = {".sh", ".sl"}
-# slurm logs, e.g. slurm-7072949.out / slurm-6332267.err
-_SLURM_LOG_RE = re.compile(r"^slurm-.*\.(out|err)$")
 
 
 def is_kept(name: str) -> bool:
-    """True if a file with this basename should be preserved."""
+    """True if a file with this basename should be preserved.
+
+    Job logs (``vasp-7072949.out``) are kept: the run's job id is read from that
+    filename, so deleting one would make the run look as though it had never
+    been launched.
+    """
     return (
         name in KEEP_NAMES
         or Path(name).suffix in KEEP_SUFFIXES
-        or bool(_SLURM_LOG_RE.match(name))
+        or is_job_log(name)
     )
 
 
@@ -57,8 +61,8 @@ def clean(
 ) -> int:
     """Delete unnecessary files under ``root``. Returns the number deleted.
 
-    Keeps INCAR, KPOINTS, POTCAR, POSCAR, OUTCAR, OSZICAR and slurm-*.out/.err in
-    every directory; deletes everything else.
+    Keeps INCAR, KPOINTS, POTCAR, POSCAR, OUTCAR, OSZICAR and the job logs
+    (vasp-<jobid>.out) in every directory; deletes everything else.
     """
     files = find_deletable(root)
     if not files:
@@ -69,7 +73,7 @@ def clean(
     print(f"Found {len(files)} files to delete under {root}/ ({human_size(total)}).")
     print(
         "Keeping per directory: INCAR, KPOINTS, POTCAR, POSCAR, OUTCAR, OSZICAR, "
-        "*.sh, *.sl, slurm-*.out/.err"
+        "*.sh, *.sl, vasp-*.out"
     )
 
     if dry_run:

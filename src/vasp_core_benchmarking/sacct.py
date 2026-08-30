@@ -1,27 +1,17 @@
 """Querying SLURM accounting (``sacct``) for per-job utilisation metrics.
 
-Job ids are recovered from ``slurm-<jobid>.out`` files left in each run
-directory; the most recent (largest) id is used when a directory has been rerun.
+Job ids are recovered from the ``vasp-<jobid>.out`` log left in each run
+directory (see :mod:`job_logs`); the most recent (largest) id is used when a
+directory has been rerun.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from pathlib import Path
 
-_SLURM_OUT_RE = re.compile(r"slurm-(\d+)\.out$")
-
-
-def find_job_id(run_dir: str | Path) -> int | None:
-    """Return the largest job id from ``slurm-<id>.out`` files in ``run_dir``."""
-    ids = []
-    for entry in Path(run_dir).iterdir():
-        m = _SLURM_OUT_RE.search(entry.name)
-        if m:
-            ids.append(int(m.group(1)))
-    return max(ids) if ids else None
+from .job_logs import find_job_id  # noqa: F401  (re-exported for callers)
 
 
 def run_sacct(job_id: int) -> dict | None:

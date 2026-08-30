@@ -227,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ---- clean -----------------------------------------------------------
     p_clean = sub.add_parser(
         "clean",
-        help="Delete unnecessary files, keeping inputs, OUTCAR/OSZICAR and slurm logs.",
+        help="Delete unnecessary files, keeping inputs, OUTCAR/OSZICAR and job logs.",
     )
     p_clean.add_argument("--root", default="VASP_Benchmarking", help="Benchmark root directory.")
     p_clean.add_argument("--dry-run", action="store_true", help="List files without deleting.")

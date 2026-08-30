@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 from .core_ranges import build_layouts
+from .job_logs import LOG_PATTERN
 
 # Input files VASP expects. Any other files found in the VASP_Files directory are
 # also copied (e.g. ML_FF, WAVECAR, CHGCAR), but these four are required.
@@ -59,9 +60,44 @@ def config_dirname(total: int, ntasks: int, cpus_per_task: int) -> str:
 
 
 # Directives the tool sets itself, per benchmark configuration. If the user puts
-# any of these in the include file they are dropped and replaced, so the layout
-# being benchmarked is always authoritative.
-MANAGED_DIRECTIVES = ("--job-name", "--ntasks", "--cpus-per-task")
+# any of these in the include file they are dropped, so the layout being
+# benchmarked is always authoritative. --output/--error are managed too: the job
+# id is recovered from the log filename (see job_logs), so a run whose log the
+# user renamed would be invisible to sacct, the status classifier and the report.
+# Only --output is re-added; with no --error, SLURM merges stderr into it.
+MANAGED_DIRECTIVES = (
+    "--job-name",
+    "--ntasks",
+    "--cpus-per-task",
+    "--output",
+    "--error",
+)
+
+# Short spellings of the options above, so "#SBATCH -o Job-%j.out" is recognised
+# (and dropped) just like "#SBATCH --output=Job-%j.out".
+SHORT_DIRECTIVES = {
+    "-J": "--job-name",
+    "-n": "--ntasks",
+    "-c": "--cpus-per-task",
+    "-o": "--output",
+    "-e": "--error",
+    "-t": "--time",
+}
+
+
+def managed_directives(*, per_config_mem: bool, per_config_time: bool) -> set[str]:
+    """The ``#SBATCH`` options the tool writes itself, so the include's are dropped.
+
+    ``per_config_mem``/``per_config_time`` add ``--mem``/``--mem-per-cpu`` and
+    ``--time`` respectively, which are only managed when the run is given its own
+    memory/walltime (see :func:`memory_directive` and :func:`time_directive`).
+    """
+    managed = set(MANAGED_DIRECTIVES)
+    if per_config_mem:
+        managed |= {"--mem", "--mem-per-cpu"}
+    if per_config_time:
+        managed |= {"--time"}
+    return managed
 
 
 def parse_mem_to_mb(mem_str: str) -> float:
@@ -153,11 +189,19 @@ def time_directive(total_cores: int, time_policy: str | None = None) -> str | No
 
 
 def directive_name(sbatch_line: str) -> str:
-    """Return the option name of a ``#SBATCH`` line, e.g. ``--ntasks``."""
+    """Return the option name of a ``#SBATCH`` line, e.g. ``--ntasks``.
+
+    Short spellings are normalised to their long form (``-o`` -> ``--output``,
+    including the attached-value ``-o file`` / ``-ofile`` styles), so a directive
+    the tool manages is recognised however the user wrote it.
+    """
     rest = sbatch_line.split("#SBATCH", 1)[1].strip()
     if not rest:
         return ""
-    return rest.split()[0].split("=", 1)[0]
+    name = rest.split()[0].split("=", 1)[0]
+    if name.startswith("-") and not name.startswith("--") and len(name) > 2:
+        name = name[:2]  # getopt-style "-n4"
+    return SHORT_DIRECTIVES.get(name, name)
 
 
 def directive_value(sbatch_line: str) -> str | None:
@@ -207,18 +251,17 @@ def build_submit_script(
 
     Most cluster/job directives (account, partition, time, node binding, ...)
     come from the include file's ``#SBATCH`` lines. The tool sets ``--job-name``,
-    ``--ntasks`` and ``--cpus-per-task`` (and the matching ``OMP_NUM_THREADS``).
-    If ``mem_line``/``time_line`` are given (per-config memory/walltime), they are
-    injected too and the matching ``--mem``/``--mem-per-cpu``/``--time`` from the
-    include is dropped.
+    ``--ntasks`` and ``--cpus-per-task`` (and the matching ``OMP_NUM_THREADS``),
+    plus ``--output``, which must stay :data:`job_logs.LOG_PATTERN` for the job
+    id to be recoverable afterwards. If ``mem_line``/``time_line`` are given
+    (per-config memory/walltime), they are injected too and the matching
+    ``--mem``/``--mem-per-cpu``/``--time`` from the include is dropped.
     """
     include_sbatch, include_body = split_include(include_content)
     # Drop any user copies of the directives we manage so they cannot conflict.
-    managed = set(MANAGED_DIRECTIVES)
-    if mem_line is not None:
-        managed |= {"--mem", "--mem-per-cpu"}
-    if time_line is not None:
-        managed |= {"--time"}
+    managed = managed_directives(
+        per_config_mem=mem_line is not None, per_config_time=time_line is not None
+    )
     include_sbatch = [
         ln for ln in include_sbatch if directive_name(ln) not in managed
     ]
@@ -228,6 +271,9 @@ def build_submit_script(
         f"#SBATCH --job-name={job_name}",
         f"#SBATCH --ntasks={ntasks}",
         f"#SBATCH --cpus-per-task={cpus_per_task}",
+        # Fixed by the tool: the job id is read back out of this filename. No
+        # --error, so SLURM writes stderr into the same file.
+        f"#SBATCH --output={LOG_PATTERN}",
     ]
     if mem_line is not None:
         lines.append(mem_line)
@@ -267,7 +313,8 @@ def setup(
 
     Most SLURM job settings (account, partition, node binding, ...) are taken
     from the include file; this function varies the parallel layout (job-name,
-    ntasks, cpus-per-task). If ``mem``/``mem_per_cpu`` are given the memory
+    ntasks, cpus-per-task) and fixes the job log's name
+    (:data:`job_logs.LOG_PATTERN`). If ``mem``/``mem_per_cpu`` are given the memory
     directive is set per config (see :func:`memory_directive`); if
     ``time_policy`` is given the ``--time`` directive is set per config (see
     :func:`time_directive`). Either overrides the matching line in the include.
@@ -300,6 +347,31 @@ def setup(
             f"README for an example) or point at it with --include."
         )
     include_body = include_path.read_text()
+
+    # Say which of the include's directives are being overruled, so a user whose
+    # --output was ignored is not left wondering where their setting went.
+    managed = managed_directives(
+        per_config_mem=mem is not None or mem_per_cpu is not None,
+        per_config_time=time_policy is not None,
+    )
+    ignored = sorted(
+        {
+            name
+            for ln in split_include(include_body)[0]
+            if (name := directive_name(ln)) in managed
+        }
+    )
+    if ignored:
+        note = (
+            f" Job logs stay {LOG_PATTERN} so each run's job id can be read back."
+            if {"--output", "--error"} & set(ignored)
+            else ""
+        )
+        them = "it" if len(ignored) == 1 else "them"
+        print(
+            f"Ignoring {', '.join(ignored)} from {include_path}: the tool sets "
+            f"{them} per configuration.{note}"
+        )
 
     layouts = build_layouts(cores, max_cpus_per_task, allowed_cpus_per_task)
     if not layouts:

@@ -93,6 +93,25 @@ echo -e "\n====== Launching VASP ======\n"
 srun -K1 vasp_std
 ```
 
+> **Directives the tool sets itself.** `--job-name`, `--ntasks`, `--cpus-per-task`,
+> `--output` and `--error` are dropped from your include (in both their long and
+> short forms, e.g. `-o`) and set per configuration, so the layout being benchmarked
+> is always authoritative. `--mem` / `--mem-per-cpu` and `--time` are dropped too
+> when `mem`/`mem-per-cpu` or `time-policy` is set in `options.txt`. `setup` prints
+> which of your directives it ignored.
+>
+> Each job's log is fixed at **`vasp-<jobid>.out`** (stderr merged in, since no
+> `--error` is set). The job id is read back out of that filename — it is how
+> `report` finds a run in `sacct` and how `status` tells a running job from a failed
+> one — so a custom `--output` (e.g. `Job-%j.out`) would leave every run looking
+> unlaunched. Everything else in the include is passed through untouched.
+>
+> `vasp-<jobid>.out` is the **only** log name recognised. For a tree generated
+> before this behaviour existed, re-run `setup` to rewrite its `submit.sl` files
+> (the inputs are re-copied; existing results are left alone) — runs already logged
+> under another name, SLURM's own `slurm-<jobid>.out` included, have no recoverable
+> job id.
+
 #### `options.txt`
 
 The `options.txt` file describes the set of parallel layouts you want to benchmark.
@@ -191,7 +210,7 @@ report with.
 prompt, so you always see what will launch.
 
 Resetting a failed config restores the directory to just `INCAR`, `KPOINTS`,
-`POTCAR`, `POSCAR` and `submit.sl` (deleting the old OUTCAR, slurm logs and other
+`POTCAR`, `POSCAR` and `submit.sl` (deleting the old OUTCAR, job logs and other
 leftovers) before resubmitting.
 
 > The reset keeps only those five files. If your system needs extra inputs (e.g.
@@ -200,7 +219,7 @@ leftovers) before resubmitting.
 Errored configs — those that produced no usable result **and** ended with an
 identifiable failure (a VASP abort message in the `OUTCAR`, an abnormal SLURM
 terminal state such as `TIMEOUT` or `OUT_OF_MEMORY`, or an error line in
-`slurm-<id>.out`) — are **never** resubmitted automatically, because they usually
+`vasp-<id>.out`) — are **never** resubmitted automatically, because they usually
 need attention first (more memory, a longer walltime, a fixed input). Fix the cause,
 then clear them with `reset` (below).
 
@@ -273,7 +292,7 @@ Each config is classified as one of:
 | --- | --- |
 | **run** | Finished (no longer active) with a usable result — **more than `--skip-steps` electronic (`LOOP:`) steps** (default 5). Counts even if SLURM later killed the job (e.g. at the walltime): the timing data is usable. |
 | **running** | Launched, not yet a usable result, and its SLURM job is still active (via `sacct`; without it, its output files were written to within the last 30 minutes). |
-| **error** | Finished with no usable result **and** an identifiable failure — a VASP abort in the `OUTCAR`, an abnormal SLURM state (`TIMEOUT`, `OUT_OF_MEMORY`, …), or an error line in `slurm-<id>.out`. |
+| **error** | Finished with no usable result **and** an identifiable failure — a VASP abort in the `OUTCAR`, an abnormal SLURM state (`TIMEOUT`, `OUT_OF_MEMORY`, …), or an error line in `vasp-<id>.out`. |
 | **failed** | Finished with no usable result and not still running, but no specific error could be identified (e.g. killed without a message, or it ran no more than `--skip-steps` steps). |
 | **pending** | No sign the run has been launched yet (only input files). |
 
@@ -318,5 +337,6 @@ vasp-core-benchmarking clean --yes       # no prompt
 ```
 
 In every directory under `--root` this keeps `INCAR`, `KPOINTS`, `POTCAR`,
-`POSCAR`, `OUTCAR`, `OSZICAR`, scripts (`*.sh`, `*.sl`) and slurm logs
-(`slurm-*.out` / `slurm-*.err`), deletes the rest, and reports space freed.
+`POSCAR`, `OUTCAR`, `OSZICAR`, scripts (`*.sh`, `*.sl`) and the job logs
+(`vasp-<jobid>.out`), deletes the rest, and reports space freed. The job logs are
+kept because a run's job id is read from that filename.

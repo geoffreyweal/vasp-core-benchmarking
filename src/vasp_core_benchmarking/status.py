@@ -19,7 +19,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import sacct
+from . import job_logs, sacct
 from .outcar import error_signature, parse_loop_times
 
 INDEX_FILENAME = "folder_index.html"
@@ -41,7 +41,7 @@ STATUS_TEXT = {
     "pending": "— pending",
 }
 
-# Error signatures SLURM / the MPI runtime print into slurm-<id>.out.
+# Error signatures SLURM / the MPI runtime print into vasp-<id>.out.
 _SLURM_ERROR_PATTERNS = (
     "DUE TO TIME LIMIT",
     "CANCELLED AT",
@@ -94,8 +94,8 @@ def _error_evidence(run_dir: Path, use_sacct: bool) -> str | None:
 
     Checked in order: a VASP abort message near the end of the OUTCAR; the
     SLURM job's terminal state via ``sacct`` (TIMEOUT, OUT_OF_MEMORY, ...);
-    error signatures in the newest ``slurm-<id>.out`` (a plain file in the run
-    directory - no scheduler query needed).
+    error signatures in the newest job log (a plain file in the run directory -
+    no scheduler query needed).
     """
     sig = error_signature(run_dir / "OUTCAR")
     if sig:
@@ -104,12 +104,9 @@ def _error_evidence(run_dir: Path, use_sacct: bool) -> str | None:
         state = sacct.error_state(run_dir)
         if state:
             return state
-    outs = sorted(
-        (p for p in run_dir.glob("slurm-*.out")),
-        key=lambda p: int(sacct._SLURM_OUT_RE.search(p.name).group(1)),
-    )
-    if outs:
-        text = outs[-1].read_text(errors="replace")
+    log = job_logs.latest_job_log(run_dir)
+    if log is not None:
+        text = log.read_text(errors="replace")
         for pat in _SLURM_ERROR_PATTERNS:
             if pat in text:
                 return pat
@@ -170,7 +167,7 @@ def run_status(
     * **error** - finished without a usable result and with an identifiable
       error; ``detail`` says what was found (a VASP abort message in the OUTCAR,
       an abnormal SLURM terminal state such as ``TIMEOUT``, or an error line in
-      ``slurm-<id>.out``);
+      ``vasp-<id>.out``);
     * **failed** - finished without a usable result and not still running, but
       no specific error could be identified (e.g. killed without a message, or
       it ran no more than ``skip_steps`` steps);
@@ -183,7 +180,7 @@ def run_status(
     started = (
         (run_dir / "OUTCAR").is_file()
         or (run_dir / "OSZICAR").is_file()
-        or sacct.find_job_id(run_dir) is not None
+        or job_logs.find_job_id(run_dir) is not None
     )
     if not started:
         return "pending", None
