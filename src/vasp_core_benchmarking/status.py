@@ -95,7 +95,8 @@ def _error_evidence(run_dir: Path, use_sacct: bool) -> str | None:
     Checked in order: a VASP abort message near the end of the OUTCAR; the
     SLURM job's terminal state via ``sacct`` (TIMEOUT, OUT_OF_MEMORY, ...);
     error signatures in the newest job log (a plain file in the run directory -
-    no scheduler query needed).
+    no scheduler query needed): SLURM / MPI errors first, then VASP abort
+    messages, which VASP 5 often prints only to the job log.
     """
     sig = error_signature(run_dir / "OUTCAR")
     if sig:
@@ -110,6 +111,7 @@ def _error_evidence(run_dir: Path, use_sacct: bool) -> str | None:
         for pat in _SLURM_ERROR_PATTERNS:
             if pat in text:
                 return pat
+        return error_signature(log)
     return None
 
 

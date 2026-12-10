@@ -4,7 +4,9 @@ For every run directory under ``--root`` that contains a usable OUTCAR, this
 collects:
 
   * the parallel layout (ntasks, cpus-per-task, total cores) from the OUTCAR
-    header;
+    header. A VASP 5 OUTCAR gives only the MPI rank count, so there
+    cpus-per-task comes from the folder's submit.sl or name (see
+    :func:`requested_cpus_per_task`);
   * the mean & std-dev of the per-electronic-step wall time (LOOP real time),
     excluding the first ``--skip-steps`` warm-up steps (default 5);
   * SLURM utilisation from sacct (elapsed, CPU utilisation, peak memory), unless
@@ -26,7 +28,9 @@ import pandas as pd
 from tqdm import tqdm
 
 from . import sacct
+from .generate import directive_name, directive_value
 from .outcar import parse_loop_times, parse_outcar_header
+from .status import parse_layout
 
 # Metrics shown in the report grid: (column, axis label, std-dev column or None).
 # Order maps to the 2x2 cells below (top row, then bottom row):
@@ -68,6 +72,30 @@ _AXIS_STYLE = dict(
 )
 
 
+def requested_cpus_per_task(run_dir: Path) -> int:
+    """The CPUs per MPI rank (OpenMP threads) this run asked SLURM for.
+
+    Used when the OUTCAR does not report threads per rank (VASP 5, or a VASP 6
+    build without OpenMP). Read from ``--cpus-per-task`` in the folder's
+    ``submit.sl``, else from the folder name (``<N>cores_<M>tasks_<K>cpt``),
+    else SLURM's default of 1.
+    """
+    script = run_dir / "submit.sl"
+    if script.is_file():
+        for line in script.read_text(errors="replace").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                break  # SLURM reads no #SBATCH lines after the first command
+            if line.startswith("#SBATCH") and directive_name(line) == "--cpus-per-task":
+                value = directive_value(line)
+                if value is not None and value.isdigit():
+                    return int(value)
+    layout = parse_layout(run_dir.name)
+    if layout is not None:
+        return layout[2]
+    return 1
+
+
 def collect_run(run_dir: Path, use_sacct: bool, skip_steps: int = 5) -> dict | None:
     """Build a result row for one run directory, or None if it is unusable.
 
@@ -84,6 +112,10 @@ def collect_run(run_dir: Path, use_sacct: bool, skip_steps: int = 5) -> dict | N
     if header is None:
         return None
     ntasks, cpus_per_task, nodes = header
+    if cpus_per_task is None:
+        # The OUTCAR does not say how many threads each rank had (VASP 5, or a
+        # VASP 6 build without OpenMP): use what the job asked SLURM for.
+        cpus_per_task = requested_cpus_per_task(run_dir)
     total_cores = ntasks * cpus_per_task
 
     loops = parse_loop_times(outcar)

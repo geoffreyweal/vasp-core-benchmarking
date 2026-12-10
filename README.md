@@ -272,6 +272,33 @@ Speedup becomes `t_baseline / t_N`, and the ideal line scales by the baseline's
 core count (`total_cores / baseline_cores`). An unknown config name, or a path
 whose OUTCAR has no usable result, is reported as a clear error.
 
+#### VASP 5 and VASP 6 output
+
+`report` reads OUTCARs from VASP 6 and from VASP 5 (checked with VASP 5.4.4). Both
+write the electronic-step `LOOP:` timings the same way, but the header line that
+gives the parallel layout differs:
+
+| VASP | OUTCAR header | What it gives |
+| --- | --- | --- |
+| 6 | `running 10 mpi-ranks, with 12 threads/rank, on 1 nodes` | MPI ranks, OpenMP threads, nodes |
+| 6, built without OpenMP | `running 10 mpi-ranks, on 1 nodes` | MPI ranks, nodes |
+| 5 | `running on 10 total cores` | MPI ranks only, despite the wording |
+
+When the header does not give the threads per rank, `report` takes cpus-per-task
+from the `--cpus-per-task` line in the folder's `submit.sl`, then from the folder
+name (`…_12cpt`), and uses 1 (SLURM's default) if neither gives it. VASP 5 does not
+report the node count, so the `nodes` column of `results.csv` is blank for VASP 5
+runs.
+
+Standard VASP 5 builds are MPI-only (official hybrid MPI + OpenMP support came with
+VASP 6), so for VASP 5 runs the "OpenMP threads" axis is simply the cpus-per-task
+given to each rank: VASP itself does not run threads on the extra cores, though a
+threaded maths library may.
+
+VASP 5 often prints its abort messages (e.g. `LAPACK: Routine ZPOTRF failed`) only
+to standard output, so `status` looks for them in `vasp-<jobid>.out` as well as in
+the `OUTCAR`.
+
 ### `status`: see the state of every config
 
 ```bash
