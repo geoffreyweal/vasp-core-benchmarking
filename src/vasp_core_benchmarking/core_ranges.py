@@ -1,5 +1,5 @@
 """Parsing of core-count range specifications and factorization into
-``(ntasks, cpus_per_task)`` layouts.
+``(ntasks, cpus_per_task)`` layouts (VASP 6), or into NCORE values (VASP 5).
 
 A range spec is a comma-separated list of terms, where each term is either a
 single integer or an inclusive ``start-end`` range with an optional ``:step``::
@@ -111,4 +111,39 @@ def build_layouts(
             total, max_cpus_per_task, allowed_cpus_per_task
         ):
             layouts.append((total, ntasks, cpus_per_task))
+    return layouts
+
+
+def divisors(n: int) -> list[int]:
+    """All positive divisors of ``n``, ascending."""
+    return [d for d in range(1, n + 1) if n % d == 0]
+
+
+def build_ncore_layouts(
+    cores_spec: str,
+    kpar: int = 1,
+    max_ncore: int | None = None,
+    allowed_ncore: list[int] | None = None,
+) -> list[tuple[int, int, int, int]]:
+    """VASP 5 layouts: ``(total, ntasks, cpus_per_task, ncore)`` quadruples.
+
+    VASP 5 is MPI-only, so every run uses one MPI rank per core
+    (``ntasks = total``, ``cpus_per_task = 1``). What varies instead is NCORE, the
+    number of ranks that share the work on one band. VASP needs NCORE to divide
+    the ranks in each k-point group (``total / KPAR``), so each divisor of that is
+    tried, optionally limited by ``max_ncore`` / ``allowed_ncore``. Core counts
+    that KPAR does not divide are left out (VASP cannot split them into KPAR
+    groups). Quadruples are ordered by total core count, then ascending NCORE.
+    """
+    allowed = set(allowed_ncore) if allowed_ncore else None
+    layouts: list[tuple[int, int, int, int]] = []
+    for total in parse_core_ranges(cores_spec):
+        if total % kpar != 0:
+            continue
+        for ncore in divisors(total // kpar):
+            if max_ncore is not None and ncore > max_ncore:
+                continue
+            if allowed is not None and ncore not in allowed:
+                continue
+            layouts.append((total, total, 1, ncore))
     return layouts

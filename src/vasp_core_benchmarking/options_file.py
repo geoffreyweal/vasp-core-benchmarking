@@ -9,6 +9,7 @@ in turn override the built-in defaults.
 File format - one ``key = value`` per line::
 
     # blank lines and whole-line '#' comments are ignored
+    vasp-version = 6
     cores        = 1,2,4,8,16-128:8
     mem          = 32G
     mem-per-cpu  = 2G
@@ -39,6 +40,9 @@ KNOWN_OPTIONS = (
     "root",
     "max-cpus-per-task",
     "allowed-cpus-per-task",
+    "vasp-version",
+    "max-ncore",
+    "allowed-ncore",
 )
 
 

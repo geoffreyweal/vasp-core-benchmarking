@@ -1,11 +1,13 @@
 """Parsing of VASP OUTCAR files for benchmarking.
 
-Works with the OUTCARs of VASP 6 and VASP 5 (checked against 5.4.4). Three kinds
+Works with the OUTCARs of VASP 6 and VASP 5 (checked against 5.4.4). Four kinds
 of information are extracted:
 
   * the parallel layout, from the header line - VASP 6 writes
     ``running N mpi-ranks, with M threads/rank, on K nodes``, VASP 5 writes
     ``running on N total cores`` (see :func:`parse_outcar_header`);
+  * the VASP major version and the NCORE VASP used (see
+    :func:`parse_vasp_version` and :func:`parse_ncore`);
   * per-electronic-step wall times, from lines
     ``LOOP:  cpu time X: real time Y`` (the ``LOOP+`` ionic-step lines are
     deliberately ignored) - both the timing metric and, via their count, the
@@ -65,6 +67,41 @@ def parse_loop_times(path: str | Path) -> list[float]:
     """Return the per-electronic-step ``real time`` values (seconds)."""
     text = Path(path).read_text(errors="replace")
     return [float(m.group(2)) for m in _LOOP_RE.finditer(text)]
+
+
+# First line of every OUTCAR: " vasp.5.4.4.18Apr17-6-g9f103f2a35 (build ...)" or
+# " vasp.6.4.2 20Jul23 (build ...)".
+_VERSION_RE = re.compile(r"\bvasp\.(\d+)\.")
+
+# The NCORE VASP actually used: the number of MPI ranks that share one band.
+#   VASP 5.4.4:     " distr:  one band on NCORES_PER_BAND=  20 cores,    6 groups"
+#   VASP 6:         " distr:  one band on NCORE=   4 cores,    4 groups"
+#   older VASP 5:   " distr:  one band on    4 cores,    4 groups"
+# VASP 6 prints NCORE = 1 when each rank runs more than one OpenMP thread.
+_NCORE_RE = re.compile(
+    r"one band on\s+(?:NCORES_PER_BAND\s*=|NCORE\s*=)?\s*(\d+)\s+cores"
+)
+
+# Both lines sit in the first few lines of the OUTCAR, beside the layout header.
+_HEAD_BYTES = 256_000
+
+
+def _head(path: str | Path) -> str:
+    """The first ``_HEAD_BYTES`` of a file as text."""
+    with open(path, "rb") as fh:
+        return fh.read(_HEAD_BYTES).decode(errors="replace")
+
+
+def parse_vasp_version(path: str | Path) -> int | None:
+    """The VASP major version (5 or 6) that wrote this OUTCAR, or None."""
+    match = _VERSION_RE.search(_head(path))
+    return int(match.group(1)) if match else None
+
+
+def parse_ncore(path: str | Path) -> int | None:
+    """The NCORE VASP used (MPI ranks per band), or None if not reported."""
+    match = _NCORE_RE.search(_head(path))
+    return int(match.group(1)) if match else None
 
 
 # Error signatures VASP prints into the OUTCAR / stdout when it aborts.

@@ -1,14 +1,25 @@
 # vasp-core-benchmarking
 
 Benchmark [VASP](https://www.vasp.at/) across SLURM parallel layouts to find the
-most efficient combination of MPI ranks (`--ntasks`) and OpenMP threads
-(`--cpus-per-task`) for a given system.
+most efficient way to split a given system's work across a given number of cores.
+
+VASP shares out the bands between MPI ranks, and VASP 5 and VASP 6 differ in how
+they share out the work on each band. `setup` builds the runs to match the version
+you use (see [`vasp-version`](#vasp-version-optional)), and VASP 5 and VASP 6 runs
+are never mixed:
+
+| | VASP 6 (MPI + OpenMP) | VASP 5 (MPI only) |
+| --- | --- | --- |
+| Work on one band shared by | the OpenMP threads of one MPI rank (`--cpus-per-task`) | `NCORE` MPI ranks (an INCAR tag) |
+| What `setup` varies | every `ntasks × cpus-per-task` split of each core count | `NCORE`, with `--ntasks` = cores and `--cpus-per-task` = 1 |
+| `NCORE` in each run's INCAR | not used (removed if your INCAR sets it) | the value being tested |
 
 **Terminology** — throughout the tool and its plots:
 
 - **MPI ranks = `--ntasks`**.
 - **OpenMP threads = `--cpus-per-task`** (exported as `OMP_NUM_THREADS`).
 - **Total cores = ntasks × cpus-per-task**.
+- **NCORE** = the number of MPI ranks that work together on one band (VASP 5).
 
 ## Install
 
@@ -30,7 +41,7 @@ The tool runs in three parts, plus status/reset helpers and an optional cleanup 
 
 | Subcommand | Purpose |
 | --- | --- |
-| `setup`  | Generate a benchmark directory per `ntasks × cpus-per-task` layout. |
+| `setup`  | Generate a benchmark directory per layout: `ntasks × cpus-per-task` (VASP 6) or `NCORE` value (VASP 5). |
 | `submit` | `sbatch` the configs that need running (pending + failed). |
 | `report` | Collect utilisation and electronic-step efficiency into CSV + HTML. |
 | `status` | Re-scan folders and refresh `folder_index.html` with each config's run state. |
@@ -59,9 +70,16 @@ VASP_Files/
 ```
 
 The four required files must be present. Every file in `VASP_Files/` (the inputs
-plus any extras) is copied into each benchmark directory **unchanged** — the
-parallel layout is varied only through the generated `submit.sl`
-(`--ntasks`, `--cpus-per-task` and `OMP_NUM_THREADS`).
+plus any extras) is copied into each benchmark directory **unchanged**, apart from
+two INCAR tags. For VASP 5, `NCORE` is set to the value each run tests, and `NPAR`
+is removed, since it would override `NCORE`. For VASP 6, which does not use
+`NCORE`, any `NCORE` or `NPAR` line is removed. The rest of the parallel layout is
+set in the generated `submit.sl` (`--ntasks`, `--cpus-per-task` and
+`OMP_NUM_THREADS`).
+
+If your INCAR sets `KPAR`, layouts whose MPI rank count `KPAR` does not divide are
+left out, since VASP cannot split those ranks into `KPAR` k-point groups. For
+VASP 5, `NCORE` must also divide the ranks in each k-point group.
 
 #### `vasp_core_benchmarking_submit_include.txt`
 
@@ -100,6 +118,13 @@ srun -K1 vasp_std
 > when `mem`/`mem-per-cpu` or `time-policy` is set in `options.txt`. `setup` prints
 > which of your directives it ignored.
 >
+> Before your include's commands, each `submit.sl` exports `OMP_NUM_THREADS`
+> (= cpus-per-task, so 1 for VASP 5), `OMP_STACKSIZE=512m`, and
+> `OMP_PROC_BIND=true` with `OMP_PLACES=cores`, which pin each OpenMP thread to its
+> own core as in the
+> [NeSI VASP example scripts](https://docs.nesi.org.nz/Software/Available_Applications/VASP/).
+> Your include can override any of them.
+>
 > Each job's log is fixed at **`vasp-<jobid>.out`** (stderr merged in, since no
 > `--error` is set). The job id is read back out of that filename — it is how
 > `report` finds a run in `sacct` and how `status` tells a running job from a failed
@@ -120,6 +145,7 @@ Write one `key = value` per line, using the option names described below. A typi
 
 ```text
 # options.txt — VASP core-benchmarking setup
+vasp-version = 6
 cores        = 1,2,4,8,16-128:8
 mem          = 32G
 mem-per-cpu  = 2G
@@ -132,19 +158,66 @@ A comma-separated list of single values and inclusive `start-end` ranges. A rang
 may take a `:step` stride (SLURM array increment syntax, where `:` means
 "increment by"), so `cores = 1,2,4,8,16-128:8` expands to `1, 2, 4, 8, 16, 24, 32, …, 128`.
 
-For each total core count, `setup` generates **every** `ntasks × cpus-per-task`
-factorisation — e.g. `16` → `16×1, 8×2, 4×4, 2×8, 1×16`.
+For each total core count, `setup` generates (see `vasp-version`, next):
 
-##### `max-cpus-per-task` / `allowed-cpus-per-task` (optional)
+- **VASP 6:** **every** `ntasks × cpus-per-task` factorisation, e.g. `16` →
+  `16×1, 8×2, 4×4, 2×8, 1×16`.
+- **VASP 5:** one run per `NCORE` value that divides the core count, all with
+  `--ntasks` = the core count and `--cpus-per-task = 1`, e.g. `16` → `NCORE = 1, 2,
+  4, 8, 16`.
+
+##### `vasp-version` (optional)
+
+`5` or `6`: the VASP version the jobs run, which decides what `setup` varies. Use
+`vasp-version = 5` only for VASP 5 and `vasp-version = 6` only for VASP 6: the two
+parallelise differently, so they are never mixed.
+
+- **`vasp-version = 6`** (MPI + OpenMP): every `ntasks × cpus-per-task` split. The
+  OpenMP threads share the work on each band, and VASP 6 does not use `NCORE`, so
+  any `NCORE` or `NPAR` line is removed from each run's INCAR.
+- **`vasp-version = 5`** (MPI only): every run uses one CPU per MPI rank, and
+  `NCORE`, the number of MPI ranks that work together on one band, is varied
+  instead. `setup` tries every value VASP accepts, the divisors of the MPI ranks
+  (of the ranks per k-point group if the INCAR sets `KPAR`). For example,
+  `cores = 120` gives 16 runs, `NCORE = 1, 2, 3, …, 60, 120`.
+
+Leave it out and `setup` reads the version from the `module load VASP/...` line in
+your include: `VASP/5.4.4-intel-2020a` gives 5 and `VASP/6.4.3-foss-2023a` gives 6.
+If you do set it, it must match that module. `setup` stops with an error, before
+writing anything, if:
+
+- `vasp-version` and the include's VASP module are different versions;
+- the include loads both a VASP 5 and a VASP 6 module;
+- the include loads no VASP module and `vasp-version` is not set;
+- the root folder already holds folders for the other VASP version (found from
+  their `OUTCAR`, or the VASP module in their `submit.sl`).
+
+A VASP 6 build without OpenMP (a module with `NOOMP` in its name, such as
+`VASP/6.2.1-intel-2022a-NOOMP`) is still VASP 6. `setup` warns that its runs with
+more than one CPU per task will leave cores idle; `allowed-cpus-per-task = 1`
+limits the sweep to one CPU per rank.
+
+##### `max-cpus-per-task` / `allowed-cpus-per-task` (optional, VASP 6)
 
 `max-cpus-per-task` drops any layout whose OpenMP thread count exceeds the given 
 value. `allowed-cpus-per-task` restricts OpenMP threads to a fixed set, 
 e.g. `allowed-cpus-per-task = 1,2,4,8`.
 
+##### `max-ncore` / `allowed-ncore` (optional, VASP 5)
+
+The VASP 5 counterparts of the two options above. `max-ncore` drops `NCORE` values
+above the given value, and `allowed-ncore` restricts `NCORE` to a fixed set, e.g.
+`allowed-ncore = 1,2,4,8,16`. A value that does not divide a run's MPI ranks is
+skipped for that run. Large `NCORE` values make many ranks, possibly on different
+nodes, share each band, which is rarely fast, so a `max-ncore` such as the number
+of cores in one node keeps the sweep smaller.
+
 ##### `jobname-prefix` (optional)
 
 Sets the SLURM job-name prefix (default `vasp_bench`). Each job is named
-`<prefix>_<total>cores_<ntasks>MPI_<cpt>OMP` (e.g. `vasp_bench_16cores_8MPI_2OMP`).
+`<prefix>_<total>cores_<ntasks>MPI_<cpt>OMP` (e.g. `vasp_bench_16cores_8MPI_2OMP`),
+or `<prefix>_<total>cores_<ntasks>MPI_<ncore>NCORE` for VASP 5
+(e.g. `vasp_bench_16cores_16MPI_4NCORE`).
 
 ##### `mem` / `mem-per-cpu` (optional)
 
@@ -177,10 +250,22 @@ vasp-core-benchmarking setup --options my.txt   # use a differently named file
 ```
 
 This writes `VASP_Benchmarking/<total>cores_<ntasks>tasks_<cpt>cpt/`, each holding
-copies of the inputs and a `submit.sl`. 
+copies of the inputs and a `submit.sl`. For VASP 5 the folder names end in the
+`NCORE` value, e.g. `VASP_Benchmarking/120cores_120tasks_1cpt_20ncore/`.
 
 > An unknown key, a missing value or a duplicated key is reported with its line number, 
 > so typos are caught before any files are written.
+
+A root folder holds runs for one VASP version only: `setup` refuses to add VASP 5
+folders to a root that holds VASP 6 folders, or the other way round. Set `root` to
+a new folder in `options.txt` instead, and pass the same `--root` to `submit`,
+`status` and `report`.
+
+Folders for the same version but from an older kind of sweep, such as the
+`ntasks × cpus-per-task` folders earlier versions of this tool made for VASP 5, may
+stay: `setup` notes them, `report` plots only the new `NCORE` runs, and `submit`
+launches every folder that has not run yet, old ones included. A new root keeps
+them apart.
 
 ### Part 2 — `submit`: send the jobs to SLURM
 
@@ -239,14 +324,24 @@ For each completed run this collects:
   has no more steps than that.
 - **Speedup** — t<sub>1</sub> / t<sub>N</sub>: the **1 MPI × 1 OMP** step time over
   this run's step time (>1 means faster than single-core). Only computed when a
-  1 MPI × 1 OMP run produced a result; otherwise the cell is left blank. Use
+  1 MPI × 1 OMP run produced a result (include `1` in `cores` to get one; for VASP 5
+  it is `1cores_1tasks_1cpt_1ncore`); otherwise the cell is left blank. Use
   `--baseline` to choose a different t<sub>1</sub> run (below).
+- **Layout** — MPI ranks, cpus-per-task, total cores and nodes, plus the VASP
+  major version (`vasp_version`) and, for VASP 5 runs, the `NCORE` VASP reports
+  using (`ncore`). VASP 5 changes an INCAR `NCORE` that does not divide the MPI
+  ranks, so `ncore` is what each run actually used. It is blank for VASP 6 runs,
+  since VASP 6 does not use `NCORE`.
 - **SLURM utilisation** — elapsed time, CPU utilisation
   `TotalCPU / (Elapsed × cores)`, and **Max Memory utilisation** via `sacct --json`
   (the `tres.requested.total` mem entry). These are left blank with `--no-sacct`.
 
 Outputs go to `report/` (change with `--out`): `results.csv` (all metrics),
 `skipped.txt` (unusable runs), and a self-contained `vasp_benchmark_results.html`.
+
+`report` stops with an error if the root holds both VASP 5 and VASP 6 runs (read
+from each `OUTCAR`), or if a `--baseline` run used the other VASP version: the two
+parallelise differently, so they are never mixed in one report.
 
 The HTML shows four metrics — **CPU utilisation**, **Max Memory utilisation**,
 **Time / electronic step** and **Speedup (t<sub>1</sub> / t<sub>N</sub>)** — on a
@@ -256,6 +351,11 @@ The HTML shows four metrics — **CPU utilisation**, **Max Memory utilisation**,
 - **2D** — MPI ranks vs the metric at the slider's OpenMP-thread count, with fixed
   axes for like-for-like comparison. The time/step cell carries std-dev error bars,
   and the speedup cell adds a dotted 1:1 perfect-scaling line.
+
+For a VASP 5 sweep (folders named `…_<n>ncore`), `NCORE` takes the place of the
+OpenMP threads in both views and on the slider. If the root also holds older
+`ntasks × cpus-per-task` VASP 5 runs, those stay in `results.csv` but are left out
+of the plots.
 
 #### Choosing the speedup baseline (`--baseline`)
 
@@ -291,9 +391,13 @@ report the node count, so the `nodes` column of `results.csv` is blank for VASP 
 runs.
 
 Standard VASP 5 builds are MPI-only (official hybrid MPI + OpenMP support came with
-VASP 6), so for VASP 5 runs the "OpenMP threads" axis is simply the cpus-per-task
-given to each rank: VASP itself does not run threads on the extra cores, though a
-threaded maths library may.
+VASP 6), which is why `setup` builds VASP 5 sweeps from `NCORE` values rather than
+cpus-per-task (see [`vasp-version`](#vasp-version-optional)). Folders from an
+`ntasks × cpus-per-task` sweep run with VASP 5, as earlier versions of this tool
+made, are still reported, with cpus-per-task on the "OpenMP threads" axis: VASP
+itself runs no threads on the extra cores, though a threaded maths library may. Check
+their `ncore` column too, since VASP 5 changes an `NCORE` that does not divide the
+MPI ranks.
 
 VASP 5 often prints its abort messages (e.g. `LAPACK: Routine ZPOTRF failed`) only
 to standard output, so `status` looks for them in `vasp-<jobid>.out` as well as in
@@ -309,7 +413,8 @@ vasp-core-benchmarking status --skip-steps 10  # match the report's warm-up coun
 
 Re-scans every layout folder under `--root`, classifies each run, prints a summary,
 and (re)writes a self-contained `folder_index.html` in the root — a snapshot table
-of every config's layout (total cores, MPI ranks, OpenMP threads), its electronic-step
+of every config's layout (total cores, MPI ranks, OpenMP threads, and `NCORE` for a
+VASP 5 sweep), its electronic-step
 count, and current state, with a status filter. Open it in a browser and re-run
 `status` (or `report`) to refresh it.
 

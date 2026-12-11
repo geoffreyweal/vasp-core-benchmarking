@@ -39,10 +39,15 @@ _SETUP_OPTION_DESTS = (
     "root",
     "max_cpus_per_task",
     "allowed_cpus_per_task",
+    "vasp_version",
+    "max_ncore",
+    "allowed_ncore",
 )
 _SETUP_OPTION_CONVERTERS = {
     "max_cpus_per_task": int,
     "allowed_cpus_per_task": _parse_int_list,
+    "max_ncore": int,
+    "allowed_ncore": _parse_int_list,
 }
 
 
@@ -77,9 +82,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vasp-core-benchmarking",
         description=(
-            "Benchmark VASP across SLURM ntasks x cpus-per-task layouts. "
-            "Here MPI ranks = --ntasks and OpenMP threads = --cpus-per-task "
-            "(OMP_NUM_THREADS); total cores = ntasks x cpus-per-task."
+            "Benchmark VASP across SLURM parallel layouts. VASP 6: MPI ranks "
+            "(--ntasks) x OpenMP threads (--cpus-per-task); total cores = ntasks x "
+            "cpus-per-task. VASP 5 (MPI only): one CPU per MPI rank, with NCORE "
+            "(MPI ranks per band) varied in the INCAR."
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -136,14 +142,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--root", help="Output root directory (default: VASP_Benchmarking)."
     )
     p_setup.add_argument(
+        "--vasp-version",
+        help="5 or 6: the VASP the jobs run, which must match the include's "
+        "'module load VASP/...' line (default: read from that line). VASP 6 "
+        "(MPI + OpenMP): vary ntasks x cpus-per-task; NCORE is not used. VASP 5 "
+        "(MPI only): cpus-per-task = 1, with NCORE varied.",
+    )
+    p_setup.add_argument(
         "--max-cpus-per-task",
         type=int,
-        help="Drop layouts whose cpus-per-task exceeds this (e.g. socket size).",
+        help="VASP 6: drop layouts whose cpus-per-task exceeds this (e.g. socket size).",
     )
     p_setup.add_argument(
         "--allowed-cpus-per-task",
         type=_parse_int_list,
-        help='Restrict cpus-per-task to these values, e.g. "1,2,4,8".',
+        help='VASP 6: restrict cpus-per-task to these values, e.g. "1,2,4,8".',
+    )
+    p_setup.add_argument(
+        "--max-ncore",
+        type=int,
+        help="VASP 5: drop NCORE values above this (e.g. the cores in one node).",
+    )
+    p_setup.add_argument(
+        "--allowed-ncore",
+        type=_parse_int_list,
+        help='VASP 5: restrict NCORE to these values, e.g. "1,2,4,8".',
     )
 
     # ---- submit ----------------------------------------------------------

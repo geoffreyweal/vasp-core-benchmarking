@@ -1,7 +1,8 @@
 """Classify each benchmark config folder and refresh the folder status page.
 
-Config directories are named by their parallel layout (``8cores_4tasks_2cpt``,
-see :func:`generate.config_dirname`). This module reads each folder's output
+Config directories are named by their parallel layout (``8cores_4tasks_2cpt``, or
+``120cores_120tasks_1cpt_20ncore`` in a VASP 5 sweep; see
+:func:`generate.config_dirname`). This module reads each folder's output
 files to decide whether the run completed, is still running, errored, failed or
 is still pending, and writes a self-contained ``folder_index.html`` snapshot
 table so the state of the whole sweep can be seen at a glance.
@@ -29,8 +30,9 @@ INDEX_FILENAME = "folder_index.html"
 # MORE than this many electronic steps, so at least one remains after the drop.
 DEFAULT_SKIP_STEPS = 5
 
-# Directory names look like "8cores_4tasks_2cpt" (see generate.config_dirname).
-_CONFIG_DIR_RE = re.compile(r"(\d+)cores_(\d+)tasks_(\d+)cpt")
+# Directory names look like "8cores_4tasks_2cpt", plus "_<n>ncore" in a VASP 5
+# sweep, e.g. "120cores_120tasks_1cpt_20ncore" (see generate.config_dirname).
+_CONFIG_DIR_RE = re.compile(r"(\d+)cores_(\d+)tasks_(\d+)cpt(?:_(\d+)ncore)?")
 
 # Per-status display text and CSS class, shared by the table and the summary.
 STATUS_TEXT = {
@@ -62,11 +64,19 @@ def parse_layout(name: str) -> tuple[int, int, int] | None:
     match = _CONFIG_DIR_RE.search(name)
     if not match:
         return None
-    return tuple(int(g) for g in match.groups())  # type: ignore[return-value]
+    return tuple(int(g) for g in match.groups()[:3])  # type: ignore[return-value]
+
+
+def layout_ncore(name: str) -> int | None:
+    """The NCORE in a VASP 5 sweep's dir name (``…_20ncore``), else None."""
+    match = _CONFIG_DIR_RE.search(name)
+    if not match or match.group(4) is None:
+        return None
+    return int(match.group(4))
 
 
 def config_sort_key(path: Path) -> tuple:
-    """Sort config directories numerically by (total cores, ntasks, cpus-per-task).
+    """Sort config directories numerically by (total cores, ntasks, cpus-per-task, NCORE).
 
     A plain ``sorted()`` would order names lexicographically ("128cores" before
     "16cores" before "8cores"); parsing the numbers gives ascending core counts.
@@ -75,8 +85,8 @@ def config_sort_key(path: Path) -> tuple:
     layout = parse_layout(path.name)
     if layout is not None:
         total, ntasks, cpt = layout
-        return (0, total, ntasks, cpt, "")
-    return (1, 0, 0, 0, str(path))
+        return (0, total, ntasks, cpt, layout_ncore(path.name) or 0, "")
+    return (1, 0, 0, 0, 0, str(path))
 
 
 def config_dirs(root_dir: Path) -> list[Path]:
@@ -217,6 +227,7 @@ def scan_configs(
                 "total_cores": total,
                 "ntasks": ntasks,
                 "cpus_per_task": cpt,
+                "ncore": layout_ncore(d.name),
                 "n_steps": n_electronic_steps(d),
                 "status": status,
                 "detail": detail,
@@ -254,22 +265,37 @@ def build_index_html(
     ]
     summary_html = " &nbsp;·&nbsp; ".join(summary_bits)
 
+    # A VASP 5 sweep varies NCORE, so its folders get an extra column.
+    show_ncore = any(e.get("ncore") is not None for e in entries)
+
     rows = []
     for e in entries:
         status_cls = e["status"]
         status = STATUS_TEXT[status_cls]
         if e.get("detail"):
             status += f" ({esc(e['detail'])})"
+        ncore_cell = ""
+        if show_ncore:
+            ncore = e.get("ncore")
+            ncore_cell = f'<td class="num">{esc(ncore if ncore is not None else "—")}</td>'
         rows.append(
             f'<tr data-status="{status_cls}">'
             f'<td class="num">{esc(e["folder"])}</td>'
             f'<td class="num">{esc(e["total_cores"])}</td>'
             f'<td class="num">{esc(e["ntasks"])}</td>'
             f'<td class="num">{esc(e["cpus_per_task"])}</td>'
+            f"{ncore_cell}"
             f'<td class="num">{esc(e.get("n_steps", 0))}</td>'
             f'<td class="{status_cls}">{status}</td></tr>'
         )
     table_rows = "\n".join(rows)
+    ncore_th = "<th>NCORE</th>" if show_ncore else ""
+    ncore_lead = (
+        " VASP 5 folders also encode <b>NCORE</b>, the number of MPI ranks that"
+        " share each band."
+        if show_ncore
+        else ""
+    )
 
     asof_html = (
         f'<p class="asof">Status as of <b>{esc(generated_at)}</b> — this page is a '
@@ -312,7 +338,7 @@ def build_index_html(
 <h1>VASP core benchmarking — folder status</h1>
 <p class="lead">Every benchmark layout under the root, with its current run state.
 The folder's own <code>submit.sl</code> defines its layout; folder names encode
-<b>total cores</b>, <b>MPI ranks</b> (ntasks) and <b>OpenMP threads</b> (cpus-per-task).
+<b>total cores</b>, <b>MPI ranks</b> (ntasks) and <b>OpenMP threads</b> (cpus-per-task).{ncore_lead}
 A config counts as <b>run</b> once it has logged more than <b>{esc(skip_steps)}</b>
 electronic steps (one usable step remains after the warm-up steps are dropped).</p>
 {asof_html}
@@ -334,7 +360,7 @@ electronic steps (one usable step remains after the warm-up steps are dropped).<
 <div class="panel wrap">
   <table>
     <thead><tr><th>Folder</th><th>Total cores</th><th>MPI ranks</th>
-      <th>OpenMP threads</th><th>Electronic steps</th><th>Status</th></tr></thead>
+      <th>OpenMP threads</th>{ncore_th}<th>Electronic steps</th><th>Status</th></tr></thead>
     <tbody id="rows">
 {table_rows}
     </tbody>

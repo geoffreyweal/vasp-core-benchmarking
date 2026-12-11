@@ -7,6 +7,9 @@ collects:
     header. A VASP 5 OUTCAR gives only the MPI rank count, so there
     cpus-per-task comes from the folder's submit.sl or name (see
     :func:`requested_cpus_per_task`);
+  * the VASP major version and, for VASP 5, the NCORE VASP used, also from the
+    OUTCAR (VASP 6 does not use NCORE). A root holding both VASP 5 and VASP 6
+    runs is refused: the two parallelise differently and must not be mixed;
   * the mean & std-dev of the per-electronic-step wall time (LOOP real time),
     excluding the first ``--skip-steps`` warm-up steps (default 5);
   * SLURM utilisation from sacct (elapsed, CPU utilisation, peak memory), unless
@@ -16,7 +19,8 @@ collects:
 The HTML report shows every metric on a 2x2 grid. A single radio toggle switches
 all four cells between a 3D view (MPI x OpenMP x metric) and a 2D view
 (MPI vs metric), and a single shared slider selects which OpenMP-thread value the
-2D view shows - so all metrics move together.
+2D view shows - so all metrics move together. For a VASP 5 sweep (folders named
+``…_<n>ncore``) NCORE takes the place of the OpenMP threads.
 """
 
 from __future__ import annotations
@@ -29,8 +33,8 @@ from tqdm import tqdm
 
 from . import sacct
 from .generate import directive_name, directive_value
-from .outcar import parse_loop_times, parse_outcar_header
-from .status import parse_layout
+from .outcar import parse_loop_times, parse_ncore, parse_outcar_header, parse_vasp_version
+from .status import layout_ncore, parse_layout
 
 # Metrics shown in the report grid: (column, axis label, std-dev column or None).
 # Order maps to the 2x2 cells below (top row, then bottom row):
@@ -126,10 +130,15 @@ def collect_run(run_dir: Path, use_sacct: bool, skip_steps: int = 5) -> dict | N
     loop_mean = statistics.fmean(steady)
     loop_std = statistics.pstdev(steady) if len(steady) > 1 else 0.0
 
+    vasp_version = parse_vasp_version(outcar)
     row = {
         "config": run_dir.name,
+        "vasp_version": vasp_version,
         "ntasks": ntasks,
         "cpus_per_task": cpus_per_task,
+        # The NCORE VASP 5 used. VASP 6 does not use NCORE (its OpenMP threads
+        # share the work on each band), so that is left blank.
+        "ncore": parse_ncore(outcar) if vasp_version != 6 else None,
         "nodes": nodes,
         "total_cores": total_cores,
         "n_electronic_steps": len(loops),
@@ -210,17 +219,42 @@ def _axis_suffix(i: int) -> str:
     return "" if i == 0 else str(i + 1)
 
 
-def _build_figure(df: pd.DataFrame):
+# The plots' second layout axis: what shares the work on each band. In an
+# MPI x OpenMP sweep (VASP 6) that is the OpenMP threads (cpus-per-task); in a
+# VASP 5 sweep it is NCORE, the number of MPI ranks per band.
+_INNER_AXES = {
+    "cpus_per_task": {
+        "name": "OpenMP threads",
+        "title": "OpenMP (cpus-per-task)",
+        "short": "OMP",
+        "slider": "OpenMP / cpus-per-task (2D view) = ",
+        "heading": "MPI &times; OpenMP scaling",
+        "no_baseline": "needs a 1 MPI &times; 1 OMP run",
+    },
+    "ncore": {
+        "name": "NCORE",
+        "title": "NCORE (MPI ranks per band)",
+        "short": "NCORE",
+        "slider": "NCORE (2D view) = ",
+        "heading": "MPI &times; NCORE scaling (VASP 5)",
+        "no_baseline": "needs a 1-core run",
+    },
+}
+
+
+def _build_figure(df: pd.DataFrame, inner: str = "cpus_per_task"):
     """Build the 2x2 metric grid with a shared 3D/2D toggle and OMP slider.
 
     Each metric occupies one cell, present as both a 3D trace (MPI x OMP x metric)
     and one 2D trace per OpenMP value (MPI vs metric). A radio toggle flips every
     cell between 3D and 2D at once; a single slider chooses the OpenMP value shown
-    by every 2D cell at once.
+    by every 2D cell at once. ``inner="ncore"`` puts NCORE in place of the OpenMP
+    threads, for a VASP 5 sweep.
     """
     import plotly.graph_objects as go
 
-    df = df.sort_values(["cpus_per_task", "ntasks"]).copy()
+    axis = _INNER_AXES[inner]
+    df = df.sort_values([inner, "ntasks"]).copy()
     # Coerce metric columns to numeric so missing values become NaN (plotly
     # rejects None in marker colour/position arrays, e.g. when --no-sacct leaves
     # CPU utilisation empty).
@@ -229,7 +263,7 @@ def _build_figure(df: pd.DataFrame):
         if err_col is not None:
             df[err_col] = pd.to_numeric(df[err_col], errors="coerce")
 
-    omp_values = sorted(df["cpus_per_task"].unique())
+    omp_values = sorted(df[inner].unique())
     n_omp = len(omp_values)
     n_metrics = len(METRICS)
 
@@ -258,7 +292,7 @@ def _build_figure(df: pd.DataFrame):
         fig.add_trace(
             go.Scatter3d(
                 x=df["ntasks"],
-                y=df["cpus_per_task"],
+                y=df[inner],
                 z=df[col],
                 mode="markers",
                 marker=marker,
@@ -266,7 +300,7 @@ def _build_figure(df: pd.DataFrame):
                 customdata=df["total_cores"],
                 hovertemplate=(
                     "Total cores = %{customdata}<br>"
-                    "MPI ranks = %{x}<br>OpenMP threads = %{y}<br>"
+                    "MPI ranks = %{x}<br>" + axis["name"] + " = %{y}<br>"
                     + label
                     + " = %{z:.4g}<br>%{text}<extra></extra>"
                 ),
@@ -279,7 +313,7 @@ def _build_figure(df: pd.DataFrame):
 
         # 2D traces for this metric, one per OMP value (hidden at start).
         for omp in omp_values:
-            sub = df[df["cpus_per_task"] == omp].sort_values("ntasks")
+            sub = df[df[inner] == omp].sort_values("ntasks")
             err = (
                 dict(type="data", array=sub[err_col], visible=True)
                 if err_col is not None
@@ -302,7 +336,7 @@ def _build_figure(df: pd.DataFrame):
                     hovertemplate=(
                         "Total cores = %{customdata}<br>"
                         "MPI ranks = %{x}<br>"
-                        f"OpenMP threads = {omp}<br>"
+                        f"{axis['name']} = {omp}<br>"
                         f"{label} = %{{y:.4g}}<br>"
                         "%{text}<extra></extra>"
                     ),
@@ -326,7 +360,7 @@ def _build_figure(df: pd.DataFrame):
                         hovertemplate=(
                             "Total cores = %{customdata}<br>"
                             "MPI ranks = %{x}<br>"
-                            f"OpenMP threads = {omp}<br>"
+                            f"{axis['name']} = {omp}<br>"
                             "ideal speedup = %{y:.4g}<extra></extra>"
                         ),
                         xaxis="x" + suffix,
@@ -365,7 +399,7 @@ def _build_figure(df: pd.DataFrame):
         layout["scene" + suffix] = dict(
             domain=dict(x=xd, y=yd),
             xaxis=dict(title="MPI ranks (ntasks)", visible=True, **_SCENE_AXIS_STYLE),
-            yaxis=dict(title="OpenMP (cpus-per-task)", visible=True, **_SCENE_AXIS_STYLE),
+            yaxis=dict(title=axis["title"], visible=True, **_SCENE_AXIS_STYLE),
             zaxis=dict(title=label, visible=True, **_SCENE_AXIS_STYLE),
         )
         # Fixed y range from all OMP values of this metric, so switching the
@@ -399,7 +433,7 @@ def _build_figure(df: pd.DataFrame):
         if col == "speedup" and not df[col].notna().any():
             annotations.append(
                 dict(
-                    text="needs a 1 MPI &times; 1 OMP run",
+                    text=axis["no_baseline"],
                     x=(xd[0] + xd[1]) / 2,
                     y=(yd[0] + yd[1]) / 2,
                     xref="paper",
@@ -441,12 +475,12 @@ def _build_figure(df: pd.DataFrame):
 
     buttons = [
         dict(
-            label="3D (MPI x OMP x metric)",
+            label=f"3D (MPI x {axis['short']} x metric)",
             method="update",
             args=[{"visible": vis_3d()}, show_3d()],
         ),
         dict(
-            label="2D (MPI vs metric, OMP slider)",
+            label=f"2D (MPI vs metric, {axis['short']} slider)",
             method="update",
             args=[{"visible": vis_2d(0)}, show_2d()],
         ),
@@ -482,7 +516,7 @@ def _build_figure(df: pd.DataFrame):
         dict(
             active=0,
             currentvalue={
-                "prefix": "OpenMP / cpus-per-task (2D view) = ",
+                "prefix": axis["slider"],
                 "font": dict(size=13, color="#444", family=FONT_FAMILY),
             },
             pad={"t": 20},
@@ -498,7 +532,7 @@ def _build_figure(df: pd.DataFrame):
     layout["height"] = 900
     layout["margin"] = dict(t=100, b=50, l=60, r=40)
     layout["title"] = dict(
-        text="VASP benchmarking &#8226; MPI &times; OpenMP scaling",
+        text="VASP benchmarking &#8226; " + axis["heading"],
         x=0.5,
         xanchor="center",
         font=dict(size=20, family=FONT_FAMILY, color="#222"),
@@ -517,9 +551,31 @@ def _build_figure(df: pd.DataFrame):
     return fig
 
 
-def write_html(df: pd.DataFrame, out_path: Path) -> None:
+def write_html(df: pd.DataFrame, out_path: Path, inner: str = "cpus_per_task") -> None:
     """Write the report HTML (self-contained, plotly.js embedded)."""
-    _build_figure(df).write_html(str(out_path), include_plotlyjs=True)
+    _build_figure(df, inner=inner).write_html(str(out_path), include_plotlyjs=True)
+
+
+def plot_selection(df: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    """The runs to plot, and the plots' second axis (see ``_INNER_AXES``).
+
+    A VASP 5 sweep's folders carry NCORE in their names (``…_20ncore``). If any
+    run comes from one, the plots show MPI ranks x NCORE for just those runs
+    (other runs in the same root stay in ``results.csv``). Otherwise they show
+    MPI ranks x OpenMP threads for every run.
+    """
+    folder_ncore = df["config"].map(layout_ncore)
+    in_sweep = folder_ncore.notna()
+    if not in_sweep.any():
+        return df, "cpus_per_task"
+    plot_df = df[in_sweep].copy()
+    # The NCORE VASP reports using; the folder's value if the OUTCAR lacks it.
+    plot_df["ncore"] = (
+        pd.to_numeric(plot_df["ncore"], errors="coerce")
+        .fillna(folder_ncore[in_sweep])
+        .astype(int)
+    )
+    return plot_df, "ncore"
 
 
 def report(
@@ -584,6 +640,17 @@ def report(
     print("Computing scaling metrics (speedup, parallel efficiency)...")
     df = pd.DataFrame(rows)
 
+    # VASP 5 and VASP 6 parallelise differently: never mix them in one report.
+    versions = sorted({int(v) for v in df["vasp_version"].dropna()})
+    if len(versions) > 1:
+        n5 = int((df["vasp_version"] == 5).sum())
+        n6 = int((df["vasp_version"] == 6).sum())
+        raise ValueError(
+            f"{root_dir}/ holds runs from both VASP 5 ({n5}) and VASP 6 ({n6}). They "
+            "parallelise differently and must not be mixed in one report: move one "
+            "set to another folder and report each separately."
+        )
+
     # Resolve the t_1 baseline for speedup.
     base_time = base_cores = base_config = None
     if baseline is not None:
@@ -594,6 +661,12 @@ def report(
                 raise ValueError(
                     f"baseline run {bpath} has no usable OUTCAR "
                     f"(need more than {skip_steps} LOOP steps)"
+                )
+            if versions and brow["vasp_version"] not in (None, versions[0]):
+                raise ValueError(
+                    f"baseline run {bpath} ran VASP {brow['vasp_version']}, but the "
+                    f"runs in {root_dir}/ ran VASP {versions[0]}. VASP 5 and VASP 6 "
+                    "must not be mixed: use a baseline run from the same VASP."
                 )
             base_time = brow["loop_real_mean_s"]
             base_cores = brow["total_cores"]
@@ -619,8 +692,19 @@ def report(
     df.to_csv(csv_path, index=False)
 
     html_path = out_dir / "vasp_benchmark_results.html"
+    plot_df, inner = plot_selection(df)
+    if inner == "ncore":
+        others = len(df) - len(plot_df)
+        print(
+            "  VASP 5 sweep: plotting MPI ranks x NCORE"
+            + (
+                f" ({others} run(s) from other sweeps are in results.csv only)."
+                if others
+                else "."
+            )
+        )
     print(f"Building interactive plot -> {html_path} (embedding plotly.js)...")
-    write_html(df, html_path)
+    write_html(plot_df, html_path, inner=inner)
 
     if skipped:
         (out_dir / "skipped.txt").write_text("\n".join(skipped) + "\n")
