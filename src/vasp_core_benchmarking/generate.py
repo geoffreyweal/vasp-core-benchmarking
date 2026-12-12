@@ -26,7 +26,7 @@ from .core_ranges import build_layouts, build_ncore_layouts, parse_core_ranges
 from .incar import get_kpar, remove_tags, set_tag
 from .job_logs import LOG_PATTERN
 from .outcar import parse_vasp_version
-from .status import layout_ncore, parse_layout
+from .status import is_long_ncore_name, layout_ncore, parse_layout
 
 # Input files VASP expects. Any other files found in the VASP_Files directory are
 # also copied (e.g. ML_FF, WAVECAR, CHGCAR), but these four are required.
@@ -72,11 +72,19 @@ def seconds_to_dhms(seconds: int) -> str:
 def config_dirname(
     total: int, ntasks: int, cpus_per_task: int, ncore: int | None = None
 ) -> str:
-    """``8cores_4tasks_2cpt``, plus ``_<n>ncore`` for a VASP 5 sweep."""
-    name = f"{total}cores_{ntasks}tasks_{cpus_per_task}cpt"
+    """``8cores_4tasks_2cpt`` (VASP 6), or ``120cores_20ncore`` for a VASP 5 sweep.
+
+    A VASP 5 run always has one MPI rank per core and cpus-per-task = 1, so its
+    name gives only the core count and NCORE.
+    """
     if ncore is not None:
-        name += f"_{ncore}ncore"
-    return name
+        if ntasks != total or cpus_per_task != 1:
+            raise ValueError(
+                f"a VASP 5 layout must have ntasks = cores and cpus-per-task = 1, "
+                f"got {total} cores, {ntasks} tasks, {cpus_per_task} cpus-per-task"
+            )
+        return f"{total}cores_{ncore}ncore"
+    return f"{total}cores_{ntasks}tasks_{cpus_per_task}cpt"
 
 
 # ---- VASP version ---------------------------------------------------------
@@ -475,6 +483,17 @@ def _check_root(root_dir: Path, version: int) -> None:
             f"{found} (e.g. {name}), and {_NO_MIXING}. To set up a VASP {version} "
             f"sweep, {_SEPARATE_ROOT}."
         )
+    long_names = [p.name for p in folders if is_long_ncore_name(p.name)]
+    if version == 5 and long_names:
+        example = long_names[0]
+        raise ValueError(
+            f"{root_dir}/ already holds {len(long_names)} VASP 5 folder(s) with the "
+            f"older long names (e.g. {example}). New folders are named like "
+            f"{config_dirname(*parse_layout(example), layout_ncore(example))}, so "
+            "setting up here would make a second copy of each run. Rename the old "
+            "folders to the short form (drop the '_<N>tasks_1cpt' part), or "
+            f"{_SEPARATE_ROOT}."
+        )
     other_style = [p.name for p in folders if (layout_ncore(p.name) is None) == (version == 5)]
     if not other_style:
         return
@@ -692,7 +711,7 @@ def setup(
         if ncore is None:
             job_name = f"{jobname_prefix}_{total}cores_{ntasks}MPI_{cpus_per_task}OMP"
         else:
-            job_name = f"{jobname_prefix}_{total}cores_{ntasks}MPI_{ncore}NCORE"
+            job_name = f"{jobname_prefix}_{total}cores_{ncore}NCORE"
         script = build_submit_script(
             job_name=job_name,
             ntasks=ntasks,

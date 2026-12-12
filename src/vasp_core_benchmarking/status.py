@@ -1,7 +1,7 @@
 """Classify each benchmark config folder and refresh the folder status page.
 
 Config directories are named by their parallel layout (``8cores_4tasks_2cpt``, or
-``120cores_120tasks_1cpt_20ncore`` in a VASP 5 sweep; see
+``120cores_20ncore`` in a VASP 5 sweep; see
 :func:`generate.config_dirname`). This module reads each folder's output
 files to decide whether the run completed, is still running, errored, failed or
 is still pending, and writes a self-contained ``folder_index.html`` snapshot
@@ -30,9 +30,12 @@ INDEX_FILENAME = "folder_index.html"
 # MORE than this many electronic steps, so at least one remains after the drop.
 DEFAULT_SKIP_STEPS = 5
 
-# Directory names look like "8cores_4tasks_2cpt", plus "_<n>ncore" in a VASP 5
-# sweep, e.g. "120cores_120tasks_1cpt_20ncore" (see generate.config_dirname).
+# Directory names look like "8cores_4tasks_2cpt" (VASP 6). A VASP 5 sweep runs
+# one MPI rank per core with cpus-per-task = 1, so its names give only the cores
+# and NCORE: "120cores_20ncore" (see generate.config_dirname). Folders made before
+# 2026-12-13 use the long form "120cores_120tasks_1cpt_20ncore", still read here.
 _CONFIG_DIR_RE = re.compile(r"(\d+)cores_(\d+)tasks_(\d+)cpt(?:_(\d+)ncore)?")
+_NCORE_DIR_RE = re.compile(r"(\d+)cores_(\d+)ncore")
 
 # Per-status display text and CSS class, shared by the table and the summary.
 STATUS_TEXT = {
@@ -62,17 +65,28 @@ _SLURM_ERROR_PATTERNS = (
 def parse_layout(name: str) -> tuple[int, int, int] | None:
     """Return ``(total_cores, ntasks, cpus_per_task)`` parsed from a dir name."""
     match = _CONFIG_DIR_RE.search(name)
-    if not match:
-        return None
-    return tuple(int(g) for g in match.groups()[:3])  # type: ignore[return-value]
+    if match:
+        return tuple(int(g) for g in match.groups()[:3])  # type: ignore[return-value]
+    match = _NCORE_DIR_RE.search(name)
+    if match:
+        total = int(match.group(1))
+        return (total, total, 1)
+    return None
 
 
 def layout_ncore(name: str) -> int | None:
     """The NCORE in a VASP 5 sweep's dir name (``…_20ncore``), else None."""
     match = _CONFIG_DIR_RE.search(name)
-    if not match or match.group(4) is None:
-        return None
-    return int(match.group(4))
+    if match:
+        return None if match.group(4) is None else int(match.group(4))
+    match = _NCORE_DIR_RE.search(name)
+    return int(match.group(2)) if match else None
+
+
+def is_long_ncore_name(name: str) -> bool:
+    """True for the older VASP 5 folder name ``120cores_120tasks_1cpt_20ncore``."""
+    match = _CONFIG_DIR_RE.search(name)
+    return bool(match and match.group(4) is not None)
 
 
 def config_sort_key(path: Path) -> tuple:

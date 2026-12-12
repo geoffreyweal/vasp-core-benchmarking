@@ -216,8 +216,8 @@ of cores in one node keeps the sweep smaller.
 
 Sets the SLURM job-name prefix (default `vasp_bench`). Each job is named
 `<prefix>_<total>cores_<ntasks>MPI_<cpt>OMP` (e.g. `vasp_bench_16cores_8MPI_2OMP`),
-or `<prefix>_<total>cores_<ntasks>MPI_<ncore>NCORE` for VASP 5
-(e.g. `vasp_bench_16cores_16MPI_4NCORE`).
+or `<prefix>_<total>cores_<ncore>NCORE` for VASP 5
+(e.g. `vasp_bench_16cores_4NCORE`).
 
 ##### `mem` / `mem-per-cpu` (optional)
 
@@ -250,8 +250,10 @@ vasp-core-benchmarking setup --options my.txt   # use a differently named file
 ```
 
 This writes `VASP_Benchmarking/<total>cores_<ntasks>tasks_<cpt>cpt/`, each holding
-copies of the inputs and a `submit.sl`. For VASP 5 the folder names end in the
-`NCORE` value, e.g. `VASP_Benchmarking/120cores_120tasks_1cpt_20ncore/`.
+copies of the inputs and a `submit.sl`. A VASP 5 run always has one MPI rank per
+core and one CPU per rank, so its folder is named by the core count and `NCORE`
+only: `VASP_Benchmarking/<total>cores_<ncore>ncore/`, e.g.
+`VASP_Benchmarking/120cores_20ncore/`.
 
 > An unknown key, a missing value or a duplicated key is reported with its line number, 
 > so typos are caught before any files are written.
@@ -266,6 +268,16 @@ Folders for the same version but from an older kind of sweep, such as the
 stay: `setup` notes them, `report` plots only the new `NCORE` runs, and `submit`
 launches every folder that has not run yet, old ones included. A new root keeps
 them apart.
+
+VASP 5 folders made before 2026-12-13 have longer names, such as
+`120cores_120tasks_1cpt_20ncore`. `status`, `report`, `submit` and `reset` still
+read them, but `setup` stops rather than add short-named copies of the same runs
+beside them. To set up again in that root, first rename the old folders to the
+short form, e.g. from inside the root folder:
+
+```bash
+for d in *cores_*tasks_1cpt_*ncore; do mv "$d" "${d%%_*}_${d##*_}"; done
+```
 
 ### Part 2 — `submit`: send the jobs to SLURM
 
@@ -325,7 +337,7 @@ For each completed run this collects:
 - **Speedup** — t<sub>1</sub> / t<sub>N</sub>: the **1 MPI × 1 OMP** step time over
   this run's step time (>1 means faster than single-core). Only computed when a
   1 MPI × 1 OMP run produced a result (include `1` in `cores` to get one; for VASP 5
-  it is `1cores_1tasks_1cpt_1ncore`); otherwise the cell is left blank. Use
+  it is `1cores_1ncore`); otherwise the cell is left blank. Use
   `--baseline` to choose a different t<sub>1</sub> run (below).
 - **Layout** — MPI ranks, cpus-per-task, total cores and nodes, plus the VASP
   major version (`vasp_version`) and, for VASP 5 runs, the `NCORE` VASP reports
