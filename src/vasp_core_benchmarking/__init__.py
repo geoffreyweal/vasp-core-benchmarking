@@ -15,4 +15,4 @@ pending), and an optional ``clean`` step that deletes the large output files,
 keeping only the inputs, OUTCAR/OSZICAR and job logs.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

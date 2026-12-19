@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vasp-core-benchmarking"
-version = "0.1.0"
+version = "0.2.0"
 description = "SLURM ntasks x cpus-per-task benchmarking generator and analyser for VASP"
 readme = "README.md"
 requires-python = ">=3.8"
