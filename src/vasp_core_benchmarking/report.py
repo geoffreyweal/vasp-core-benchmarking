@@ -19,8 +19,8 @@ collects:
     the highest value. It needs no single-core baseline;
   * speedup and parallel efficiency relative to the fastest single-core run.
 
-The HTML report shows every metric in a grid of cells. A single radio toggle switches
-all five cells between a 3D view (MPI x OpenMP x metric) and a 2D view
+The HTML report shows every metric in a grid of cells. A single radio toggle
+switches all five cells between a 3D view (MPI x OpenMP x metric) and a 2D view
 (MPI vs metric), and a single shared slider selects which OpenMP-thread value the
 2D view shows - so all metrics move together. For a VASP 5 sweep (folders named
 ``…_<n>ncore``) NCORE takes the place of the OpenMP threads.
@@ -57,13 +57,14 @@ METRIC_COLORS = ["#2c7fb8", "#2ca25f", "#e6550d", "#756bb1", "#c51b8a"]
 FONT_FAMILY = "Helvetica Neue, Helvetica, Arial, sans-serif"
 
 # Paper-domain layout for the five metric cells: two rows of two, then the fifth
-# cell centred on a third row.
+# cell centred on a third row. The gaps between rows leave room for a row's 2D
+# x-axis title above the next row's cell titles.
 _CELLS = [
-    {"xd": [0.00, 0.45], "yd": [0.71, 0.95]},
-    {"xd": [0.55, 1.00], "yd": [0.71, 0.95]},
-    {"xd": [0.00, 0.45], "yd": [0.38, 0.62]},
-    {"xd": [0.55, 1.00], "yd": [0.38, 0.62]},
-    {"xd": [0.275, 0.725], "yd": [0.05, 0.29]},
+    {"xd": [0.00, 0.45], "yd": [0.72, 0.95]},
+    {"xd": [0.55, 1.00], "yd": [0.72, 0.95]},
+    {"xd": [0.00, 0.45], "yd": [0.38, 0.61]},
+    {"xd": [0.55, 1.00], "yd": [0.38, 0.61]},
+    {"xd": [0.275, 0.725], "yd": [0.04, 0.27]},
 ]
 
 # Shared styling for the 3D scene axes and the 2D cartesian axes.
