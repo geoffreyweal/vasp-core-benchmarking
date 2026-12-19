@@ -14,10 +14,13 @@ collects:
     excluding the first ``--skip-steps`` warm-up steps (default 5);
   * SLURM utilisation from sacct (elapsed, CPU utilisation, peak memory), unless
     ``--no-sacct`` is given;
+  * electronic steps per core-hour, ``3600 / (step time x total cores)``: how
+    much work each core-hour buys, so the most allocation-efficient layout has
+    the highest value. It needs no single-core baseline;
   * speedup and parallel efficiency relative to the fastest single-core run.
 
-The HTML report shows every metric on a 2x2 grid. A single radio toggle switches
-all four cells between a 3D view (MPI x OpenMP x metric) and a 2D view
+The HTML report shows every metric in a grid of cells. A single radio toggle switches
+all five cells between a 3D view (MPI x OpenMP x metric) and a 2D view
 (MPI vs metric), and a single shared slider selects which OpenMP-thread value the
 2D view shows - so all metrics move together. For a VASP 5 sweep (folders named
 ``…_<n>ncore``) NCORE takes the place of the OpenMP threads.
@@ -37,26 +40,30 @@ from .outcar import parse_loop_times, parse_ncore, parse_outcar_header, parse_va
 from .status import layout_ncore, parse_layout
 
 # Metrics shown in the report grid: (column, axis label, std-dev column or None).
-# Order maps to the 2x2 cells below (top row, then bottom row):
+# Order maps to the cells below (top row, middle row, then bottom row):
 #   top:    CPU utilisation, Max Memory utilisation
-#   bottom: Time / electronic step, Speedup
+#   middle: Time / electronic step, Speedup
+#   bottom: Electronic steps per core-hour (centred)
 METRICS = [
     ("cpu_utilisation_pct", "CPU utilisation (%)", None),
     ("max_memory_utilisation_gb", "Max Memory utilisation (GB)", None),
     ("loop_real_mean_s", "Time / electronic step (s)", "loop_real_std_s"),
     ("speedup", "Speedup (t<sub>1</sub> / t<sub>N</sub>)", None),
+    ("steps_per_core_hour", "Electronic steps / core-hour", None),
 ]
 
-# A distinct accent colour per metric cell (blue, green, orange, purple).
-METRIC_COLORS = ["#2c7fb8", "#2ca25f", "#e6550d", "#756bb1"]
+# A distinct accent colour per metric cell (blue, green, orange, purple, magenta).
+METRIC_COLORS = ["#2c7fb8", "#2ca25f", "#e6550d", "#756bb1", "#c51b8a"]
 FONT_FAMILY = "Helvetica Neue, Helvetica, Arial, sans-serif"
 
-# 2x2 paper-domain layout for the four metric cells (top row, then bottom row).
+# Paper-domain layout for the five metric cells: two rows of two, then the fifth
+# cell centred on a third row.
 _CELLS = [
-    {"xd": [0.00, 0.45], "yd": [0.57, 0.93]},
-    {"xd": [0.55, 1.00], "yd": [0.57, 0.93]},
-    {"xd": [0.00, 0.45], "yd": [0.08, 0.44]},
-    {"xd": [0.55, 1.00], "yd": [0.08, 0.44]},
+    {"xd": [0.00, 0.45], "yd": [0.71, 0.95]},
+    {"xd": [0.55, 1.00], "yd": [0.71, 0.95]},
+    {"xd": [0.00, 0.45], "yd": [0.38, 0.62]},
+    {"xd": [0.55, 1.00], "yd": [0.38, 0.62]},
+    {"xd": [0.275, 0.725], "yd": [0.05, 0.29]},
 ]
 
 # Shared styling for the 3D scene axes and the 2D cartesian axes.
@@ -144,6 +151,12 @@ def collect_run(run_dir: Path, use_sacct: bool, skip_steps: int = 5) -> dict | N
         "n_electronic_steps": len(loops),
         "loop_real_mean_s": loop_mean,
         "loop_real_std_s": loop_std,
+        # Work per unit of allocation: electronic steps per core-hour. Every run
+        # does the same calculation, so the highest value is the layout that
+        # gets the most steps out of each core-hour charged.
+        "steps_per_core_hour": (
+            3600.0 / (loop_mean * total_cores) if loop_mean > 0 and total_cores > 0 else None
+        ),
         "elapsed_s": None,
         "cpu_utilisation_pct": None,
         "max_memory_utilisation_gb": None,
@@ -243,7 +256,7 @@ _INNER_AXES = {
 
 
 def _build_figure(df: pd.DataFrame, inner: str = "cpus_per_task"):
-    """Build the 2x2 metric grid with a shared 3D/2D toggle and OMP slider.
+    """Build the metric grid with a shared 3D/2D toggle and OMP slider.
 
     Each metric occupies one cell, present as both a 3D trace (MPI x OMP x metric)
     and one 2D trace per OpenMP value (MPI vs metric). A radio toggle flips every
@@ -529,7 +542,7 @@ def _build_figure(df: pd.DataFrame, inner: str = "cpus_per_task"):
     ]
     layout["annotations"] = annotations
     layout["template"] = "plotly_white"
-    layout["height"] = 900
+    layout["height"] = 1300
     layout["margin"] = dict(t=100, b=50, l=60, r=40)
     layout["title"] = dict(
         text="VASP benchmarking &#8226; " + axis["heading"],

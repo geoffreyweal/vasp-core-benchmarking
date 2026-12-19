@@ -339,6 +339,11 @@ For each completed run this collects:
   1 MPI × 1 OMP run produced a result (include `1` in `cores` to get one; for VASP 5
   it is `1cores_1ncore`); otherwise the cell is left blank. Use
   `--baseline` to choose a different t<sub>1</sub> run (below).
+- **Electronic steps per core-hour** — `3600 / (step time × total cores)`
+  (`steps_per_core_hour`): how many electronic steps each core-hour buys. Every run
+  does the same calculation, so the highest value is the layout that uses the
+  allocation most efficiently (often a smaller job than the fastest one). Unlike
+  speedup, it needs no single-core baseline.
 - **Layout** — MPI ranks, cpus-per-task, total cores and nodes, plus the VASP
   major version (`vasp_version`) and, for VASP 5 runs, the `NCORE` VASP reports
   using (`ncore`). VASP 5 changes an INCAR `NCORE` that does not divide the MPI
@@ -355,9 +360,11 @@ Outputs go to `report/` (change with `--out`): `results.csv` (all metrics),
 from each `OUTCAR`), or if a `--baseline` run used the other VASP version: the two
 parallelise differently, so they are never mixed in one report.
 
-The HTML shows four metrics — **CPU utilisation**, **Max Memory utilisation**,
-**Time / electronic step** and **Speedup (t<sub>1</sub> / t<sub>N</sub>)** — on a
-2×2 grid, with one radio toggle and one shared slider driving every cell:
+The HTML shows five metrics — **CPU utilisation**, **Max Memory utilisation**,
+**Time / electronic step**, **Speedup (t<sub>1</sub> / t<sub>N</sub>)** and
+**Electronic steps / core-hour** — in a grid (two rows of two, with steps per
+core-hour centred underneath), with one radio toggle and one shared slider driving
+every cell:
 
 - **3D** — MPI ranks vs OpenMP threads vs the metric.
 - **2D** — MPI ranks vs the metric at the slider's OpenMP-thread count, with fixed
